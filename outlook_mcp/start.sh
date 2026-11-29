@@ -26,9 +26,11 @@ do
 done
 
 OUTLOOK_CLIENT_ID=""
+OUTLOOK_TENANT_ID="consumers"
 ENABLE_WEB_TERMINAL="true"
 if [ -f "$OPTIONS_FILE" ]; then
     OUTLOOK_CLIENT_ID=$(jq -r '.outlook_client_id // empty' "$OPTIONS_FILE")
+    OUTLOOK_TENANT_ID=$(jq -r '.outlook_tenant_id // "consumers"' "$OPTIONS_FILE")
     ENABLE_WEB_TERMINAL=$(jq -r 'if .enable_web_terminal == false then "false" else "true" end' "$OPTIONS_FILE")
 
     ENV_COUNT=$(jq -r '.env_vars // [] | length' "$OPTIONS_FILE" 2>/dev/null || echo 0)
@@ -47,7 +49,12 @@ fi
 
 if [ -n "$OUTLOOK_CLIENT_ID" ]; then
     export OUTLOOK_CLIENT_ID
-    echo "OUTLOOK_CLIENT_ID configured."
+    export OUTLOOK_TENANT_ID
+    export OUTLOOK_MCP_CLIENT_ID="$OUTLOOK_CLIENT_ID"
+    export OUTLOOK_MCP_TENANT_ID="$OUTLOOK_TENANT_ID"
+    export MSGRAPH_MCP_CLIENT_ID="$OUTLOOK_CLIENT_ID"
+    export MSGRAPH_MCP_TENANT_ID="$OUTLOOK_TENANT_ID"
+    echo "Outlook Client ID and Tenant ID ($OUTLOOK_TENANT_ID) configured."
 elif [ -z "${OUTLOOK_CLIENT_ID:-}" ]; then
     echo "Warning: outlook_client_id is not set in add-on options!"
 fi

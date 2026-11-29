@@ -1,5 +1,5 @@
 name: "Outlook.com MCP Server"
-version: "1.0.1"
+version: "1.0.2"
 slug: "outlook_mcp"
 description: "MCP server for personal Outlook.com accounts (mail, calendar, contacts, tasks) exposed over Streamable HTTP."
 url: "https://github.com/mpalermiti/outlook-mcp"
@@ -16,10 +16,12 @@ ports:
   8080/tcp: 8080
 options:
   outlook_client_id: ""
+  outlook_tenant_id: "consumers"
   enable_web_terminal: true
   env_vars: []
 schema:
   outlook_client_id: str
+  outlook_tenant_id: str
   enable_web_terminal: bool
   env_vars:
     - name: str
