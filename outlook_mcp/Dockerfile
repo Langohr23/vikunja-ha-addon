@@ -15,8 +15,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN curl -fsSL "https://github.com/tsl0922/ttyd/releases/download/1.7.7/ttyd.$(uname -m)" -o /usr/local/bin/ttyd \
     && chmod +x /usr/local/bin/ttyd
 
-# Install mcp-proxy (Python Streamable HTTP/SSE bridge) and outlook-mcp (no Node.js needed)
-RUN pip3 install --no-cache-dir mcp-proxy outlook-mcp
+# Install mcp-proxy (Python Streamable HTTP/SSE bridge) and outlook-graph-mcp (mpalermiti/outlook-mcp)
+RUN pip3 install --no-cache-dir mcp-proxy outlook-graph-mcp
 
 COPY start.sh /app/start.sh
 COPY web-terminal.sh /app/web-terminal.sh

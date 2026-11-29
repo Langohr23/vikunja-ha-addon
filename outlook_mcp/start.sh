@@ -77,5 +77,11 @@ cleanup() {
 }
 trap cleanup SIGTERM SIGINT
 
-echo "Starting mcp-proxy (Streamable HTTP/SSE) on port 8080..."
-exec mcp-proxy --port=8080 --host=0.0.0.0 --pass-environment -- outlook-mcp
+OUTLOOK_BIN=$(command -v outlook-mcp || command -v outlook-graph-mcp || true)
+if [ -z "$OUTLOOK_BIN" ]; then
+    echo "Error: Neither outlook-mcp nor outlook-graph-mcp binary found!"
+    exit 1
+fi
+
+echo "Starting mcp-proxy (Streamable HTTP/SSE) on port 8080 using $OUTLOOK_BIN..."
+exec mcp-proxy --port=8080 --host=0.0.0.0 --pass-environment -- "$OUTLOOK_BIN"
