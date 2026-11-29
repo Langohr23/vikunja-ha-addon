@@ -1,5 +1,5 @@
 name: "Outlook.com MCP Server"
-version: "1.0.3"
+version: "1.0.4"
 slug: "outlook_mcp"
 description: "MCP server for personal Outlook.com accounts (mail, calendar, contacts, tasks) exposed over Streamable HTTP."
 url: "https://github.com/mpalermiti/outlook-mcp"

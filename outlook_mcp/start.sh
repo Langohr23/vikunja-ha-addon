@@ -7,14 +7,16 @@ OPTIONS_FILE="/data/options.json"
 PERSIST_SHARE="/data/local_share"
 PERSIST_CONFIG="/data/config"
 PERSIST_CACHE="/data/cache"
+PERSIST_OUTLOOK="/data/outlook-mcp"
 
-mkdir -p "$PERSIST_SHARE" "$PERSIST_CONFIG" "$PERSIST_CACHE" /root/.local
+mkdir -p "$PERSIST_SHARE" "$PERSIST_CONFIG" "$PERSIST_CACHE" "$PERSIST_OUTLOOK" /root/.local
 
 # Persist token/cache/config directories across container restarts
 for target_pair in \
     "/root/.local/share:$PERSIST_SHARE" \
     "/root/.config:$PERSIST_CONFIG" \
-    "/root/.cache:$PERSIST_CACHE"
+    "/root/.cache:$PERSIST_CACHE" \
+    "/root/.outlook-mcp:$PERSIST_OUTLOOK"
 do
     SRC="${target_pair%%:*}"
     DST="${target_pair##*:}"
@@ -54,7 +56,15 @@ if [ -n "$OUTLOOK_CLIENT_ID" ]; then
     export OUTLOOK_MCP_TENANT_ID="$OUTLOOK_TENANT_ID"
     export MSGRAPH_MCP_CLIENT_ID="$OUTLOOK_CLIENT_ID"
     export MSGRAPH_MCP_TENANT_ID="$OUTLOOK_TENANT_ID"
-    echo "Outlook Client ID and Tenant ID ($OUTLOOK_TENANT_ID) configured."
+
+    OUTLOOK_CFG="${PERSIST_OUTLOOK}/config.json"
+    if [ -f "$OUTLOOK_CFG" ]; then
+        jq --arg cid "$OUTLOOK_CLIENT_ID" '.client_id = $cid' "$OUTLOOK_CFG" > "${OUTLOOK_CFG}.tmp" && mv "${OUTLOOK_CFG}.tmp" "$OUTLOOK_CFG"
+    else
+        jq -n --arg cid "$OUTLOOK_CLIENT_ID" '{client_id: $cid}' > "$OUTLOOK_CFG"
+    fi
+    chmod 600 "$OUTLOOK_CFG"
+    echo "Outlook Client ID configured in $OUTLOOK_CFG."
 elif [ -z "${OUTLOOK_CLIENT_ID:-}" ]; then
     echo "Warning: outlook_client_id is not set in add-on options!"
 fi
