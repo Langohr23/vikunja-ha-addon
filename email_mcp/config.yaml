@@ -1,5 +1,5 @@
 name: "IMAP/SMTP Email MCP Server"
-version: "1.0.1"
+version: "1.0.2"
 slug: "email_mcp"
 description: "Multi-account IMAP/SMTP MCP server (read, search, send, reply) exposed over Streamable HTTP."
 url: "https://github.com/codefuturist/email-mcp"
