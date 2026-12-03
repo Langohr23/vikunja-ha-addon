@@ -12,7 +12,7 @@ RUN apk add --no-cache \
     ttyd
 
 # Install supergateway (MCP stdio -> Streamable HTTP bridge) and @codefuturist/email-mcp
-ARG EMAIL_MCP_VERSION=latest
+ARG EMAIL_MCP_VERSION=0.6.0
 RUN npm install -g supergateway "@codefuturist/email-mcp@${EMAIL_MCP_VERSION}"
 
 COPY start.sh /app/start.sh
