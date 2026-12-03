@@ -1,0 +1,176 @@
+name: Check for Email MCP Updates
+
+# This workflow requires a Personal Access Token (PAT) to create pull requests.
+# It uses the same PAT_TOKEN secret as the Vikunja and Joplin update workflows.
+
+on:
+  schedule:
+    # Run daily at 9 AM UTC
+    - cron: '0 9 * * *'
+  workflow_dispatch: # Allow manual trigger
+
+jobs:
+  check-version:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Get latest @codefuturist/email-mcp version from npm
+        id: upstream
+        run: |
+          LATEST_VERSION=$(curl -fsSL "https://registry.npmjs.org/@codefuturist/email-mcp/latest" | jq -r '.version // empty')
+          if [ -z "$LATEST_VERSION" ]; then
+            echo "Error: Could not fetch latest @codefuturist/email-mcp version from npm"
+            exit 1
+          fi
+          echo "Latest @codefuturist/email-mcp version on npm: $LATEST_VERSION"
+          echo "latest_version=$LATEST_VERSION" >> $GITHUB_OUTPUT
+
+      - name: Get current version from Dockerfile
+        id: current
+        run: |
+          CURRENT_VERSION=$(grep "ARG EMAIL_MCP_VERSION=" email_mcp/Dockerfile | cut -d'=' -f2)
+          echo "Current version: $CURRENT_VERSION"
+          echo "current_version=$CURRENT_VERSION" >> $GITHUB_OUTPUT
+
+      - name: Compare versions
+        id: compare
+        run: |
+          if [ "${{ steps.upstream.outputs.latest_version }}" != "${{ steps.current.outputs.current_version }}" ]; then
+            echo "Update needed!"
+            echo "needs_update=true" >> $GITHUB_OUTPUT
+          else
+            echo "Already up to date!"
+            echo "needs_update=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Check for existing PR/Issue
+        if: steps.compare.outputs.needs_update == 'true'
+        id: check_duplicate
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.PAT_TOKEN }}
+          script: |
+            const latestVersion = '${{ steps.upstream.outputs.latest_version }}';
+            const { data: pulls } = await github.rest.pulls.list({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              head: `${context.repo.owner}:update-email-mcp-${latestVersion}`
+            });
+
+            const { data: issues } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              labels: 'email-mcp-update'
+            });
+
+            const existingIssue = issues.find(i => i.title.includes(latestVersion));
+            const duplicate = pulls.length > 0 || !!existingIssue;
+
+            if (duplicate) {
+              console.log(`Duplicate detected for version ${latestVersion}. Skip further actions.`);
+            } else {
+              console.log(`No existing PR or Issue found for version ${latestVersion}.`);
+            }
+
+            core.setOutput('duplicate_detected', duplicate.toString());
+
+      - name: Update Dockerfile
+        if: steps.compare.outputs.needs_update == 'true' && steps.check_duplicate.outputs.duplicate_detected != 'true'
+        run: |
+          sed -i "s/ARG EMAIL_MCP_VERSION=.*/ARG EMAIL_MCP_VERSION=${{ steps.upstream.outputs.latest_version }}/" email_mcp/Dockerfile
+
+      - name: Bump addon version in config.yaml
+        if: steps.compare.outputs.needs_update == 'true' && steps.check_duplicate.outputs.duplicate_detected != 'true'
+        id: addon_version
+        run: |
+          CURRENT_ADDON_VERSION=$(grep '^version: ' email_mcp/config.yaml | sed -E 's/^version: "(.*)"/\1/')
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT_ADDON_VERSION"
+          NEW_ADDON_VERSION="${MAJOR}.${MINOR}.$((PATCH + 1))"
+          echo "Bumping addon version: $CURRENT_ADDON_VERSION -> $NEW_ADDON_VERSION"
+          sed -i "s/^version: \".*\"/version: \"$NEW_ADDON_VERSION\"/" email_mcp/config.yaml
+          echo "new_addon_version=$NEW_ADDON_VERSION" >> $GITHUB_OUTPUT
+
+      - name: Create Pull Request
+        if: steps.compare.outputs.needs_update == 'true' && steps.check_duplicate.outputs.duplicate_detected != 'true'
+        id: create_pr
+        uses: peter-evans/create-pull-request@v6
+        with:
+          token: ${{ secrets.PAT_TOKEN }}
+          commit-message: "chore: update Email MCP (@codefuturist/email-mcp) to ${{ steps.upstream.outputs.latest_version }}"
+          title: "Update Email MCP to ${{ steps.upstream.outputs.latest_version }}"
+          body: |
+            ## 🚀 IMAP/SMTP Email MCP Update Available
+
+            A new version of `@codefuturist/email-mcp` has been released on npm!
+
+            **Changes:**
+            - `@codefuturist/email-mcp` version: `${{ steps.current.outputs.current_version }}` → `${{ steps.upstream.outputs.latest_version }}`
+            - Addon version bumped to `${{ steps.addon_version.outputs.new_addon_version }}`
+
+            **Source:**
+            https://www.npmjs.com/package/@codefuturist/email-mcp
+
+            ---
+            *This PR was automatically created by the Email MCP version check workflow.*
+          branch: update-email-mcp-${{ steps.upstream.outputs.latest_version }}
+          delete-branch: true
+          labels: |
+            dependencies
+            automated
+
+      - name: Create GitHub Issue
+        if: steps.compare.outputs.needs_update == 'true' && steps.check_duplicate.outputs.duplicate_detected != 'true'
+        continue-on-error: true
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.PAT_TOKEN }}
+          script: |
+            github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: '🔔 New Email MCP Version Available: ${{ steps.upstream.outputs.latest_version }}',
+              body: `## 🚀 IMAP/SMTP Email MCP Update Notification
+
+              A new version of \`@codefuturist/email-mcp\` has been detected and a Pull Request has been automatically created.
+
+              **Version Update:**
+              - Current: \`${{ steps.current.outputs.current_version }}\`
+              - Latest: \`${{ steps.upstream.outputs.latest_version }}\`
+              - Addon Version: \`${{ steps.addon_version.outputs.new_addon_version }}\`
+
+              **Actions Taken:**
+              - ✅ Pull Request created: ${{ steps.create_pr.outputs.pull-request-url }}
+              - ✅ Dockerfile updated
+              - ✅ Addon version incremented
+
+              ---
+              *This issue was automatically created by the Email MCP version check workflow.*`,
+              labels: ['notification', 'email-mcp-update']
+            })
+
+      - name: Generate Summary
+        if: steps.compare.outputs.needs_update == 'true' && steps.check_duplicate.outputs.duplicate_detected != 'true'
+        run: |
+          echo "## 🚀 Email MCP Update Detected" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Item | Value |" >> $GITHUB_STEP_SUMMARY
+          echo "|------|-------|" >> $GITHUB_STEP_SUMMARY
+          echo "| Current Version | \`${{ steps.current.outputs.current_version }}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| New Version | \`${{ steps.upstream.outputs.latest_version }}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| Addon Version | \`${{ steps.addon_version.outputs.new_addon_version }}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| Pull Request | ${{ steps.create_pr.outputs.pull-request-url }} |" >> $GITHUB_STEP_SUMMARY
+
+      - name: Generate Summary (No Update)
+        if: steps.compare.outputs.needs_update == 'false'
+        run: |
+          echo "## ✅ Email MCP is Up to Date" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "Current version \`${{ steps.current.outputs.current_version }}\` is the latest version." >> $GITHUB_STEP_SUMMARY

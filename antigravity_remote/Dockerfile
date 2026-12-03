@@ -16,6 +16,7 @@ RUN curl -fsSL "https://github.com/tsl0922/ttyd/releases/download/1.7.7/ttyd.$(u
     && chmod +x /usr/local/bin/ttyd
 
 # Install Google Antigravity CLI (agy)
+ARG AGY_VERSION=latest
 RUN curl -fsSL https://antigravity.google/cli/install.sh | bash \
     && ln -sf /root/.local/bin/agy /usr/local/bin/agy
 

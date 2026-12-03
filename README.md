@@ -167,12 +167,28 @@ mcp_servers:
 
 ## Outlook.com MCP Server Installation
 
-Runs [`mpalermiti/outlook-mcp`](https://github.com/mpalermiti/outlook-mcp) wrapped with [`mcp-proxy`](https://github.com/sparfenyuk/mcp-proxy) on port `8080` (`/mcp`), plus an optional Home Assistant Ingress Web Terminal (`enable_web_terminal`, can be set to `false` after setup to save RAM).
+Runs [`mpalermiti/outlook-mcp`](https://github.com/mpalermiti/outlook-mcp) (`outlook-graph-mcp`) wrapped with [`mcp-proxy`](https://github.com/sparfenyuk/mcp-proxy) on port `8080` (`/mcp`), plus an optional Home Assistant Ingress Web Terminal (`enable_web_terminal`, can be set to `false` after setup to save RAM).
 
-1. Create an Azure App Registration (personal Microsoft accounts, public client flow enabled, Graph permissions `Mail.ReadWrite`, `Mail.Send`, `Calendars.ReadWrite`, `Contacts.ReadWrite`, `Tasks.ReadWrite`, `User.Read`).
-2. Set `outlook_client_id` in the add-on **Configuration** tab and start the add-on.
-3. Check the add-on **Log** (or **Open Web UI**) to complete the Microsoft device-code sign-in.
-4. Connect `antigravity_remote` to `http://<homeassistant-ip>:8080/mcp`.
+1. **Azure App Registration**:
+   - Create an App Registration in the [Azure Portal](https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade) (or [Microsoft Entra](https://entra.microsoft.com/)).
+   - **Supported account types**: *Accounts in any organizational directory and personal Microsoft accounts* (or *Personal Microsoft accounts only*).
+   - Under **Authentication**, set **Allow public client flows** to **Yes** and save.
+   - Under **API permissions → Microsoft Graph → Delegated permissions**, add: `Mail.ReadWrite`, `Mail.Send`, `Calendars.ReadWrite`, `Contacts.ReadWrite`, `Tasks.ReadWrite`, `MailboxSettings.Read`, `User.Read`.
+2. **Configure & Start Add-on**:
+   - Set `outlook_client_id` in the add-on **Configuration** tab (keep `outlook_tenant_id` as `"consumers"` for personal accounts).
+   - Start the add-on (`start.sh` automatically persists `/root/.outlook-mcp` to `/data/outlook-mcp` and writes `config.json`).
+3. **Device-Code Sign-In**:
+   - Click **Open Web UI** in Home Assistant and run `outlook-mcp auth`.
+   - Open the printed URL (`https://microsoft.com/devicelogin`), enter the device code, and sign in with your Outlook.com account.
+   - *(Optional)* Set `enable_web_terminal: false` afterwards and restart the add-on to save RAM.
+4. **Connect to Antigravity Remote**:
+   - Add the server under `mcp_servers` in **Antigravity Remote → Configuration** and restart `antigravity_remote`:
+     ```yaml
+     mcp_servers:
+       - name: "outlook"
+         server_url: "http://c135c0e6-outlook-mcp:8080/mcp"
+     ```
+     *(You can also use `http://<homeassistant-ip>:8080/mcp`.)*
 
 ---
 

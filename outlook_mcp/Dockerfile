@@ -16,7 +16,12 @@ RUN curl -fsSL "https://github.com/tsl0922/ttyd/releases/download/1.7.7/ttyd.$(u
     && chmod +x /usr/local/bin/ttyd
 
 # Install mcp-proxy (Python Streamable HTTP/SSE bridge) and outlook-graph-mcp (mpalermiti/outlook-mcp)
-RUN pip3 install --no-cache-dir mcp-proxy outlook-graph-mcp
+ARG OUTLOOK_MCP_VERSION=latest
+RUN if [ "$OUTLOOK_MCP_VERSION" = "latest" ]; then \
+        pip3 install --no-cache-dir mcp-proxy outlook-graph-mcp; \
+    else \
+        pip3 install --no-cache-dir mcp-proxy "outlook-graph-mcp==${OUTLOOK_MCP_VERSION}"; \
+    fi
 
 COPY start.sh /app/start.sh
 COPY web-terminal.sh /app/web-terminal.sh

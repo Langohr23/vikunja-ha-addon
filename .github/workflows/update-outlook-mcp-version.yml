@@ -1,0 +1,176 @@
+name: Check for Outlook MCP Updates
+
+# This workflow requires a Personal Access Token (PAT) to create pull requests.
+# It uses the same PAT_TOKEN secret as the Vikunja and Joplin update workflows.
+
+on:
+  schedule:
+    # Run daily at 8 AM UTC
+    - cron: '0 8 * * *'
+  workflow_dispatch: # Allow manual trigger
+
+jobs:
+  check-version:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Get latest outlook-graph-mcp version from PyPI
+        id: upstream
+        run: |
+          LATEST_VERSION=$(curl -fsSL "https://pypi.org/pypi/outlook-graph-mcp/json" | jq -r '.info.version // empty')
+          if [ -z "$LATEST_VERSION" ]; then
+            echo "Error: Could not fetch latest outlook-graph-mcp version from PyPI"
+            exit 1
+          fi
+          echo "Latest outlook-graph-mcp version on PyPI: $LATEST_VERSION"
+          echo "latest_version=$LATEST_VERSION" >> $GITHUB_OUTPUT
+
+      - name: Get current version from Dockerfile
+        id: current
+        run: |
+          CURRENT_VERSION=$(grep "ARG OUTLOOK_MCP_VERSION=" outlook_mcp/Dockerfile | cut -d'=' -f2)
+          echo "Current version: $CURRENT_VERSION"
+          echo "current_version=$CURRENT_VERSION" >> $GITHUB_OUTPUT
+
+      - name: Compare versions
+        id: compare
+        run: |
+          if [ "${{ steps.upstream.outputs.latest_version }}" != "${{ steps.current.outputs.current_version }}" ]; then
+            echo "Update needed!"
+            echo "needs_update=true" >> $GITHUB_OUTPUT
+          else
+            echo "Already up to date!"
+            echo "needs_update=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Check for existing PR/Issue
+        if: steps.compare.outputs.needs_update == 'true'
+        id: check_duplicate
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.PAT_TOKEN }}
+          script: |
+            const latestVersion = '${{ steps.upstream.outputs.latest_version }}';
+            const { data: pulls } = await github.rest.pulls.list({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              head: `${context.repo.owner}:update-outlook-mcp-${latestVersion}`
+            });
+
+            const { data: issues } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              labels: 'outlook-mcp-update'
+            });
+
+            const existingIssue = issues.find(i => i.title.includes(latestVersion));
+            const duplicate = pulls.length > 0 || !!existingIssue;
+
+            if (duplicate) {
+              console.log(`Duplicate detected for version ${latestVersion}. Skip further actions.`);
+            } else {
+              console.log(`No existing PR or Issue found for version ${latestVersion}.`);
+            }
+
+            core.setOutput('duplicate_detected', duplicate.toString());
+
+      - name: Update Dockerfile
+        if: steps.compare.outputs.needs_update == 'true' && steps.check_duplicate.outputs.duplicate_detected != 'true'
+        run: |
+          sed -i "s/ARG OUTLOOK_MCP_VERSION=.*/ARG OUTLOOK_MCP_VERSION=${{ steps.upstream.outputs.latest_version }}/" outlook_mcp/Dockerfile
+
+      - name: Bump addon version in config.yaml
+        if: steps.compare.outputs.needs_update == 'true' && steps.check_duplicate.outputs.duplicate_detected != 'true'
+        id: addon_version
+        run: |
+          CURRENT_ADDON_VERSION=$(grep '^version: ' outlook_mcp/config.yaml | sed -E 's/^version: "(.*)"/\1/')
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT_ADDON_VERSION"
+          NEW_ADDON_VERSION="${MAJOR}.${MINOR}.$((PATCH + 1))"
+          echo "Bumping addon version: $CURRENT_ADDON_VERSION -> $NEW_ADDON_VERSION"
+          sed -i "s/^version: \".*\"/version: \"$NEW_ADDON_VERSION\"/" outlook_mcp/config.yaml
+          echo "new_addon_version=$NEW_ADDON_VERSION" >> $GITHUB_OUTPUT
+
+      - name: Create Pull Request
+        if: steps.compare.outputs.needs_update == 'true' && steps.check_duplicate.outputs.duplicate_detected != 'true'
+        id: create_pr
+        uses: peter-evans/create-pull-request@v6
+        with:
+          token: ${{ secrets.PAT_TOKEN }}
+          commit-message: "chore: update Outlook MCP (outlook-graph-mcp) to ${{ steps.upstream.outputs.latest_version }}"
+          title: "Update Outlook MCP to ${{ steps.upstream.outputs.latest_version }}"
+          body: |
+            ## 🚀 Outlook.com MCP Update Available
+
+            A new version of `outlook-graph-mcp` has been released on PyPI!
+
+            **Changes:**
+            - `outlook-graph-mcp` version: `${{ steps.current.outputs.current_version }}` → `${{ steps.upstream.outputs.latest_version }}`
+            - Addon version bumped to `${{ steps.addon_version.outputs.new_addon_version }}`
+
+            **Source:**
+            https://pypi.org/project/outlook-graph-mcp/
+
+            ---
+            *This PR was automatically created by the Outlook MCP version check workflow.*
+          branch: update-outlook-mcp-${{ steps.upstream.outputs.latest_version }}
+          delete-branch: true
+          labels: |
+            dependencies
+            automated
+
+      - name: Create GitHub Issue
+        if: steps.compare.outputs.needs_update == 'true' && steps.check_duplicate.outputs.duplicate_detected != 'true'
+        continue-on-error: true
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.PAT_TOKEN }}
+          script: |
+            github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: '🔔 New Outlook MCP Version Available: ${{ steps.upstream.outputs.latest_version }}',
+              body: `## 🚀 Outlook.com MCP Update Notification
+
+              A new version of \`outlook-graph-mcp\` has been detected and a Pull Request has been automatically created.
+
+              **Version Update:**
+              - Current: \`${{ steps.current.outputs.current_version }}\`
+              - Latest: \`${{ steps.upstream.outputs.latest_version }}\`
+              - Addon Version: \`${{ steps.addon_version.outputs.new_addon_version }}\`
+
+              **Actions Taken:**
+              - ✅ Pull Request created: ${{ steps.create_pr.outputs.pull-request-url }}
+              - ✅ Dockerfile updated
+              - ✅ Addon version incremented
+
+              ---
+              *This issue was automatically created by the Outlook MCP version check workflow.*`,
+              labels: ['notification', 'outlook-mcp-update']
+            })
+
+      - name: Generate Summary
+        if: steps.compare.outputs.needs_update == 'true' && steps.check_duplicate.outputs.duplicate_detected != 'true'
+        run: |
+          echo "## 🚀 Outlook MCP Update Detected" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Item | Value |" >> $GITHUB_STEP_SUMMARY
+          echo "|------|-------|" >> $GITHUB_STEP_SUMMARY
+          echo "| Current Version | \`${{ steps.current.outputs.current_version }}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| New Version | \`${{ steps.upstream.outputs.latest_version }}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| Addon Version | \`${{ steps.addon_version.outputs.new_addon_version }}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| Pull Request | ${{ steps.create_pr.outputs.pull-request-url }} |" >> $GITHUB_STEP_SUMMARY
+
+      - name: Generate Summary (No Update)
+        if: steps.compare.outputs.needs_update == 'false'
+        run: |
+          echo "## ✅ Outlook MCP is Up to Date" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "Current version \`${{ steps.current.outputs.current_version }}\` is the latest version." >> $GITHUB_STEP_SUMMARY
