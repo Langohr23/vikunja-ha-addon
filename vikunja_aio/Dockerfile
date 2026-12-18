@@ -4,7 +4,7 @@
 # --------------------------------------------------------------------------
 ARG BUILD_FROM
 
-ARG VIKUNJA_VERSION=2.8.0
+ARG VIKUNJA_VERSION=2.9.0
 
 
 # 1. Pull the official Vikunja image
