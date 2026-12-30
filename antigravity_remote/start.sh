@@ -1,33 +1,49 @@
 #!/bin/bash
-set -e
+set -euo pipefail
+
+# Scrub Supervisor tokens defensively
+unset SUPERVISOR_TOKEN HASSIO_TOKEN
 
 echo "Starting Antigravity Remote Add-on..."
 
 OPTIONS_FILE="/data/options.json"
-PERSIST_DIR="/data/.gemini"
+HOME_DIR="/data/home"
+PERSIST_DIR="${HOME_DIR}/.gemini"
 CONFIG_DIR="${PERSIST_DIR}/config"
 CLI_DIR="${PERSIST_DIR}/antigravity-cli"
 MCP_CONFIG_FILE="${CONFIG_DIR}/mcp_config.json"
 
-# Ensure persistent Antigravity / Gemini directory survives container restarts
-mkdir -p "$CONFIG_DIR" "$CLI_DIR"
-if [ -d /root/.gemini ] && [ ! -L /root/.gemini ]; then
-    cp -rn /root/.gemini/. "$PERSIST_DIR/" 2>/dev/null || true
-    rm -rf /root/.gemini
+# Migrate legacy /data/.gemini from pre-1.1.0 installs into non-symlinked /data/home/.gemini
+mkdir -p "$HOME_DIR"
+if [ -d /data/.gemini ] && [ ! -L /data/.gemini ]; then
+    if [ ! -e "$PERSIST_DIR" ]; then
+        echo "Migrating existing /data/.gemini to ${PERSIST_DIR}..."
+        mv /data/.gemini "$PERSIST_DIR"
+    else
+        cp -Rn /data/.gemini/. "$PERSIST_DIR/" 2>/dev/null || true
+    fi
 fi
-ln -sfn "$PERSIST_DIR" /root/.gemini
+mkdir -p "$CONFIG_DIR" "$CLI_DIR"
 
 # Defaults
 INSTANCE_NAME="Home Assistant"
 API_KEY=""
 WORKSPACE_DIR="/data/workspace"
+PUID=1000
+PGID=1000
 MCP_CONFIG_RAW=""
 ENABLE_WEB_TERMINAL="true"
+
+# Keep root-owned /usr/local/bin/agy immutable by default (can be overridden via env_vars)
+export PATH="/usr/local/bin:/usr/bin:/bin"
+export AGY_CLI_DISABLE_AUTO_UPDATE="true"
 
 if [ -f "$OPTIONS_FILE" ]; then
     INSTANCE_NAME=$(jq -r '.instance_name // "Home Assistant"' "$OPTIONS_FILE")
     API_KEY=$(jq -r '.api_key // empty' "$OPTIONS_FILE")
     WORKSPACE_DIR=$(jq -r '.workspace_dir // "/data/workspace"' "$OPTIONS_FILE")
+    PUID=$(jq -r 'if .puid == null then 1000 else .puid end' "$OPTIONS_FILE")
+    PGID=$(jq -r 'if .pgid == null then 1000 else .pgid end' "$OPTIONS_FILE")
     MCP_CONFIG_RAW=$(jq -r '.mcp_config_json // empty' "$OPTIONS_FILE")
     ENABLE_WEB_TERMINAL=$(jq -r 'if .enable_web_terminal == false then "false" else "true" end' "$OPTIONS_FILE")
 
@@ -46,10 +62,51 @@ if [ -f "$OPTIONS_FILE" ]; then
     fi
 fi
 
-if [ -n "$API_KEY" ]; then
-    export ANTIGRAVITY_API_KEY="$API_KEY"
-    echo "ANTIGRAVITY_API_KEY configured from add-on options."
+if ! [[ "$PUID" =~ ^[0-9]+$ ]] || [ "$PUID" -gt 65534 ]; then
+    echo "Error: puid must be an integer between 0 and 65534 (got: $PUID)." >&2
+    exit 1
 fi
+if ! [[ "$PGID" =~ ^[0-9]+$ ]] || [ "$PGID" -gt 65534 ]; then
+    echo "Error: pgid must be an integer between 0 and 65534 (got: $PGID)." >&2
+    exit 1
+fi
+
+if [ -n "$API_KEY" ]; then
+    export GEMINI_API_KEY="$API_KEY"
+    echo "GEMINI_API_KEY configured from add-on options."
+fi
+
+# Configure runtime user/group for PUID/PGID
+if [ "$PUID" -ne 0 ] || [ "$PGID" -ne 0 ]; then
+    if ! getent group "$PGID" >/dev/null 2>&1; then
+        if getent group agy >/dev/null 2>&1; then
+            groupmod -g "$PGID" agy
+        else
+            groupadd --gid "$PGID" agy
+        fi
+    fi
+
+    EXISTING_USER="$(getent passwd "$PUID" | cut -d: -f1 || true)"
+    if [ -n "$EXISTING_USER" ]; then
+        RUN_USER="$EXISTING_USER"
+        if [ "$PUID" -ne 0 ]; then
+            usermod -g "$PGID" -d "$HOME_DIR" "$RUN_USER" 2>/dev/null || true
+        fi
+    else
+        if getent passwd agy >/dev/null 2>&1; then
+            usermod -u "$PUID" -g "$PGID" -d "$HOME_DIR" agy
+        else
+            useradd --uid "$PUID" --gid "$PGID" --home-dir "$HOME_DIR" --no-create-home --shell /bin/bash agy
+        fi
+        RUN_USER="agy"
+    fi
+else
+    RUN_USER="root"
+fi
+
+export HOME="$HOME_DIR"
+export USER="$RUN_USER"
+export LOGNAME="$RUN_USER"
 
 # Build mcp_config.json
 TMP_MCP=$(mktemp)
@@ -99,19 +156,31 @@ if [ -f "$OPTIONS_FILE" ]; then
 fi
 
 mv "$TMP_MCP" "$MCP_CONFIG_FILE"
+mkdir -p "$WORKSPACE_DIR"
+
+chown -R "${PUID}:${PGID}" "$HOME_DIR" "$WORKSPACE_DIR"
+chmod 700 "$HOME_DIR" "$PERSIST_DIR" "$CONFIG_DIR"
 chmod 600 "$MCP_CONFIG_FILE"
 
 CONFIGURED_SERVERS=$(jq -r '.mcpServers | keys | join(", ")' "$MCP_CONFIG_FILE")
 echo "Configured MCP servers: ${CONFIGURED_SERVERS:-none}"
+echo "Runtime identity: ${RUN_USER} (UID=${PUID}, GID=${PGID}), HOME=${HOME}"
 
-mkdir -p "$WORKSPACE_DIR"
 cd "$WORKSPACE_DIR"
 echo "Workspace directory: $(pwd)"
+
+run_as_user() {
+    if [ "$PUID" -eq 0 ] && [ "$PGID" -eq 0 ]; then
+        "$@"
+    else
+        setpriv --reuid="$PUID" --regid="$PGID" --clear-groups -- "$@"
+    fi
+}
 
 TTYD_PID=""
 if [ "$ENABLE_WEB_TERMINAL" = "true" ]; then
     echo "Starting Ingress Web Terminal on port 8099..."
-    ttyd -W -p 8099 /app/web-terminal.sh &
+    run_as_user ttyd -W -p 8099 /app/web-terminal.sh &
     TTYD_PID=$!
 else
     echo "Ingress Web Terminal disabled (enable_web_terminal: false)."
@@ -119,7 +188,7 @@ fi
 
 cleanup() {
     echo "Stopping Antigravity Remote Control and Web Terminal..."
-    agy remote-control stop >/dev/null 2>&1 || true
+    run_as_user agy remote-control stop >/dev/null 2>&1 || true
     if [ -n "$TTYD_PID" ]; then
         kill "$TTYD_PID" >/dev/null 2>&1 || true
     fi
@@ -130,14 +199,14 @@ trap cleanup SIGTERM SIGINT
 # Start and monitor Remote Control without crash-looping if login is still pending
 NOTIFIED_LOGIN=0
 while true; do
-    STATUS_OUT=$(agy remote-control status 2>&1 || true)
-    if echo "$STATUS_OUT" | grep -qiE "Daemon status:\s*(active|running)"; then
+    STATUS_OUT=$(run_as_user agy remote-control status 2>&1 || true)
+    if grep -qiE "Daemon status:\s*(active|running)" <<< "$STATUS_OUT"; then
         NOTIFIED_LOGIN=0
         sleep 30 &
         wait $!
     else
         echo "Starting Antigravity Remote Control (instance: $INSTANCE_NAME)..."
-        if agy remote-control start --name "$INSTANCE_NAME"; then
+        if run_as_user agy remote-control start --name "$INSTANCE_NAME"; then
             echo "Antigravity Remote Control is running."
             NOTIFIED_LOGIN=0
             sleep 30 &

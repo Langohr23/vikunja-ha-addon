@@ -148,12 +148,17 @@ Runs the Google Antigravity CLI (`agy`) with **Remote Control** enabled, allowin
 | Option | Description | Default |
 | :--- | :--- | :--- |
 | `instance_name` | Name shown in Antigravity Remote Control. | `"Home Assistant"` |
-| `api_key` | Optional `ANTIGRAVITY_API_KEY` for headless authentication. | `""` |
+| `api_key` | Optional `GEMINI_API_KEY` for Gemini API authentication. | `""` |
 | `workspace_dir` | Working directory inside the container. | `"/data/workspace"` |
+| `puid` | UID to run `agy` and the web terminal as (`0`–`65534`). | `1000` |
+| `pgid` | GID to run `agy` and the web terminal as (`0`–`65534`). | `1000` |
 | `enable_web_terminal` | Enable Ingress Web Terminal (`ttyd`). Set to `false` after setup to save RAM. | `true` |
 | `mcp_servers` | List of local/remote MCP servers (`name`, `server_url`, `auth_header`, `command`, `args`). | `[]` |
-| `mcp_config_json` | Optional raw JSON for `~/.gemini/config/mcp_config.json` (must contain `"mcpServers"`). | `""` |
+| `mcp_config_json` | Optional raw JSON for `/data/home/.gemini/config/mcp_config.json` (must contain `"mcpServers"`). | `""` |
 | `env_vars` | List of custom environment variables (`name` and `value`). | `[]` |
+
+> [!NOTE]
+> For least-privilege isolation, **Antigravity Remote** does not mount `/config` or request Supervisor/Home Assistant API access, and runs `agy` as unprivileged UID/GID `1000` by default. Interact with Home Assistant through an MCP server (such as `ha-mcp`).
 
 ### Example `mcp_servers` Configuration
 ```yaml
