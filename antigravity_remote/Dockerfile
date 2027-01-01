@@ -33,8 +33,6 @@ RUN curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir /usr
 RUN groupadd --gid 1000 agy \
     && useradd --uid 1000 --gid 1000 --home-dir /data/home --no-create-home --shell /bin/bash agy
 
-ENV PATH="/usr/local/bin:/usr/bin:/bin"
-
 COPY start.sh /app/start.sh
 COPY web-terminal.sh /app/web-terminal.sh
 RUN chmod 0755 /app/start.sh /app/web-terminal.sh

@@ -4,59 +4,52 @@ set -euo pipefail
 # Scrub Supervisor tokens defensively
 unset SUPERVISOR_TOKEN HASSIO_TOKEN
 
+# Keep standard Debian sbin directories available for root startup tasks (groupmod/usermod/etc.)
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
 echo "Starting Antigravity Remote Add-on..."
 
 OPTIONS_FILE="/data/options.json"
 HOME_DIR="/data/home"
+DEFAULT_WORKSPACE_DIR="/data/workspace"
 PERSIST_DIR="${HOME_DIR}/.gemini"
 CONFIG_DIR="${PERSIST_DIR}/config"
 CLI_DIR="${PERSIST_DIR}/antigravity-cli"
 MCP_CONFIG_FILE="${CONFIG_DIR}/mcp_config.json"
 
-# Migrate legacy /data/.gemini from pre-1.1.0 installs into non-symlinked /data/home/.gemini
-mkdir -p "$HOME_DIR"
-if [ -d /data/.gemini ] && [ ! -L /data/.gemini ]; then
-    if [ ! -e "$PERSIST_DIR" ]; then
-        echo "Migrating existing /data/.gemini to ${PERSIST_DIR}..."
-        mv /data/.gemini "$PERSIST_DIR"
-    else
-        cp -Rn /data/.gemini/. "$PERSIST_DIR/" 2>/dev/null || true
-    fi
-fi
-mkdir -p "$CONFIG_DIR" "$CLI_DIR"
-
 # Defaults
 INSTANCE_NAME="Home Assistant"
 API_KEY=""
-WORKSPACE_DIR="/data/workspace"
+WORKSPACE_DIR="$DEFAULT_WORKSPACE_DIR"
 PUID=1000
 PGID=1000
 MCP_CONFIG_RAW=""
 ENABLE_WEB_TERMINAL="true"
-
-# Keep root-owned /usr/local/bin/agy immutable by default (can be overridden via env_vars)
-export PATH="/usr/local/bin:/usr/bin:/bin"
-export AGY_CLI_DISABLE_AUTO_UPDATE="true"
+RUNTIME_ENV_ARGS=()
 
 if [ -f "$OPTIONS_FILE" ]; then
     INSTANCE_NAME=$(jq -r '.instance_name // "Home Assistant"' "$OPTIONS_FILE")
     API_KEY=$(jq -r '.api_key // empty' "$OPTIONS_FILE")
-    WORKSPACE_DIR=$(jq -r '.workspace_dir // "/data/workspace"' "$OPTIONS_FILE")
+    WORKSPACE_DIR=$(jq -r 'if (.workspace_dir // "") == "" then "/data/workspace" else .workspace_dir end' "$OPTIONS_FILE")
     PUID=$(jq -r 'if .puid == null then 1000 else .puid end' "$OPTIONS_FILE")
     PGID=$(jq -r 'if .pgid == null then 1000 else .pgid end' "$OPTIONS_FILE")
     MCP_CONFIG_RAW=$(jq -r '.mcp_config_json // empty' "$OPTIONS_FILE")
     ENABLE_WEB_TERMINAL=$(jq -r 'if .enable_web_terminal == false then "false" else "true" end' "$OPTIONS_FILE")
 
-    # Apply custom environment variables
+    # Collect custom environment variables without exporting them into the root startup shell
     ENV_COUNT=$(jq -r '.env_vars // [] | length' "$OPTIONS_FILE" 2>/dev/null || echo 0)
     if [ "$ENV_COUNT" -gt 0 ]; then
-        echo "Applying $ENV_COUNT custom environment variable(s) from options..."
+        echo "Collecting $ENV_COUNT custom environment variable(s) from options..."
         for ((i=0; i<ENV_COUNT; i++)); do
             VAR_NAME=$(jq -r ".env_vars[$i].name // empty" "$OPTIONS_FILE")
             VAR_VALUE=$(jq -r ".env_vars[$i].value // \"\"" "$OPTIONS_FILE")
             if [ -n "$VAR_NAME" ]; then
-                export "${VAR_NAME}=${VAR_VALUE}"
-                echo "Custom env set: $VAR_NAME"
+                if [[ "$VAR_NAME" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+                    RUNTIME_ENV_ARGS+=("${VAR_NAME}=${VAR_VALUE}")
+                    echo "Custom env queued for runtime: $VAR_NAME"
+                else
+                    echo "Warning: ignoring invalid env_vars name '${VAR_NAME}'." >&2
+                fi
             fi
         done
     fi
@@ -71,9 +64,10 @@ if ! [[ "$PGID" =~ ^[0-9]+$ ]] || [ "$PGID" -gt 65534 ]; then
     exit 1
 fi
 
-if [ -n "$API_KEY" ]; then
-    export GEMINI_API_KEY="$API_KEY"
-    echo "GEMINI_API_KEY configured from add-on options."
+# Verify trusted /data/home is not a symlink before any account or filesystem setup
+if [ -L "$HOME_DIR" ]; then
+    echo "Error: ${HOME_DIR} must not be a symlink." >&2
+    exit 1
 fi
 
 # Configure runtime user/group for PUID/PGID
@@ -104,18 +98,64 @@ else
     RUN_USER="root"
 fi
 
-export HOME="$HOME_DIR"
-export USER="$RUN_USER"
-export LOGNAME="$RUN_USER"
+# Build command prefixes for dropping privileges:
+# - CLEAN_RUN_PREFIX: minimal environment for internal setup checks (unaffected by user env_vars)
+# - RUNTIME_PREFIX: runtime environment for agy and ttyd (with api_key and user env_vars)
+CLEAN_RUN_PREFIX=(
+    env -i
+    "HOME=${HOME_DIR}"
+    "USER=${RUN_USER}"
+    "LOGNAME=${RUN_USER}"
+    "PATH=/usr/local/bin:/usr/bin:/bin"
+)
 
-# Build mcp_config.json
-TMP_MCP=$(mktemp)
+RUNTIME_PREFIX=(
+    env
+    "HOME=${HOME_DIR}"
+    "USER=${RUN_USER}"
+    "LOGNAME=${RUN_USER}"
+    "PATH=/usr/local/bin:/usr/bin:/bin"
+    "AGY_CLI_DISABLE_AUTO_UPDATE=true"
+)
+if [ -n "$API_KEY" ]; then
+    RUNTIME_PREFIX+=("GEMINI_API_KEY=${API_KEY}")
+    echo "GEMINI_API_KEY configured from add-on options."
+fi
+if [ "${#RUNTIME_ENV_ARGS[@]}" -gt 0 ]; then
+    RUNTIME_PREFIX+=("${RUNTIME_ENV_ARGS[@]}")
+fi
+
+if [ "$PUID" -ne 0 ] || [ "$PGID" -ne 0 ]; then
+    CLEAN_RUN_PREFIX=(setpriv --reuid="$PUID" --regid="$PGID" --clear-groups -- "${CLEAN_RUN_PREFIX[@]}")
+    RUNTIME_PREFIX=(setpriv --reuid="$PUID" --regid="$PGID" --clear-groups -- "${RUNTIME_PREFIX[@]}")
+fi
+
+# Prepare trusted /data/home without following symlinks and migrate legacy /data/.gemini
+mkdir -p "$HOME_DIR"
+if [ -d /data/.gemini ] && [ ! -L /data/.gemini ]; then
+    if [ ! -e "$PERSIST_DIR" ] && [ ! -L "$PERSIST_DIR" ]; then
+        echo "Migrating existing /data/.gemini to ${PERSIST_DIR}..."
+        mv /data/.gemini "$PERSIST_DIR"
+    else
+        echo "Warning: both /data/.gemini and ${PERSIST_DIR} exist; skipping automatic migration." >&2
+    fi
+fi
+chown -hRP "${PUID}:${PGID}" "$HOME_DIR"
+chmod 700 "$HOME_DIR"
+
+# Build mcp_config.json in a private root-owned temp dir, then install it as the runtime user
+TMP_DIR=$(mktemp -d)
+TMP_MCP="${TMP_DIR}/mcp_config.json"
+cleanup_tmp_dir() {
+    rm -rf "${TMP_DIR:-}"
+}
+trap cleanup_tmp_dir EXIT
+
 if [ -n "$MCP_CONFIG_RAW" ]; then
     if echo "$MCP_CONFIG_RAW" | jq -e '.mcpServers' >/dev/null 2>&1; then
         echo "$MCP_CONFIG_RAW" | jq '.' > "$TMP_MCP"
     else
-        echo "Error: mcp_config_json must be valid JSON containing a top-level \"mcpServers\" object."
-        rm -f "$TMP_MCP"
+        echo "Error: mcp_config_json must be valid JSON containing a top-level \"mcpServers\" object." >&2
         exit 1
     fi
 else
@@ -155,32 +195,76 @@ if [ -f "$OPTIONS_FILE" ]; then
     done
 fi
 
-mv "$TMP_MCP" "$MCP_CONFIG_FILE"
-mkdir -p "$WORKSPACE_DIR"
+CONFIGURED_SERVERS=$(jq -r '.mcpServers | keys | join(", ")' "$TMP_MCP")
 
-chown -R "${PUID}:${PGID}" "$HOME_DIR" "$WORKSPACE_DIR"
-chmod 700 "$HOME_DIR" "$PERSIST_DIR" "$CONFIG_DIR"
-chmod 600 "$MCP_CONFIG_FILE"
+# Write MCP config and set directory/file permissions as the runtime user (avoids root symlink traversal)
+"${CLEAN_RUN_PREFIX[@]}" bash -c '
+    set -euo pipefail
+    umask 077
+    persist_dir="$1"
+    config_dir="$2"
+    cli_dir="$3"
+    mcp_file="$4"
 
-CONFIGURED_SERVERS=$(jq -r '.mcpServers | keys | join(", ")' "$MCP_CONFIG_FILE")
+    if [ -L "$persist_dir" ] || [ -L "$config_dir" ] || [ -L "$cli_dir" ]; then
+        echo "Error: Antigravity config directories inside /data/home must not be symlinks." >&2
+        exit 1
+    fi
+
+    mkdir -p "$config_dir" "$cli_dir"
+    chmod 700 "$persist_dir" "$config_dir"
+
+    tmp_file="$(mktemp "${config_dir}/mcp_config.json.XXXXXX")"
+    cleanup_tmp() { rm -f "${tmp_file:-}"; }
+    trap cleanup_tmp EXIT
+    cat > "$tmp_file"
+    chmod 600 "$tmp_file"
+    mv -f "$tmp_file" "$mcp_file"
+    trap - EXIT
+' _ "$PERSIST_DIR" "$CONFIG_DIR" "$CLI_DIR" "$MCP_CONFIG_FILE" < "$TMP_MCP"
+
+cleanup_tmp_dir
+trap - EXIT
+
 echo "Configured MCP servers: ${CONFIGURED_SERVERS:-none}"
-echo "Runtime identity: ${RUN_USER} (UID=${PUID}, GID=${PGID}), HOME=${HOME}"
+echo "Runtime identity: ${RUN_USER} (UID=${PUID}, GID=${PGID}), HOME=${HOME_DIR}"
+
+# Only take ownership of the dedicated /data/workspace directory; never recursively chown arbitrary paths
+RESOLVED_WORKSPACE=$(realpath -m -- "$WORKSPACE_DIR")
+if [ "$RESOLVED_WORKSPACE" = "$DEFAULT_WORKSPACE_DIR" ] || [[ "$RESOLVED_WORKSPACE" == "${DEFAULT_WORKSPACE_DIR}/"* ]]; then
+    if [ -L "$DEFAULT_WORKSPACE_DIR" ]; then
+        echo "Error: ${DEFAULT_WORKSPACE_DIR} must not be a symlink." >&2
+        exit 1
+    fi
+    mkdir -p "$DEFAULT_WORKSPACE_DIR"
+    chown -hRP "${PUID}:${PGID}" "$DEFAULT_WORKSPACE_DIR"
+    if [ "$RESOLVED_WORKSPACE" != "$DEFAULT_WORKSPACE_DIR" ]; then
+        "${CLEAN_RUN_PREFIX[@]}" mkdir -p "$RESOLVED_WORKSPACE"
+    fi
+    WORKSPACE_DIR="$RESOLVED_WORKSPACE"
+else
+    if [ ! -e "$WORKSPACE_DIR" ]; then
+        "${CLEAN_RUN_PREFIX[@]}" mkdir -p "$WORKSPACE_DIR" 2>/dev/null || true
+    fi
+    if ! "${CLEAN_RUN_PREFIX[@]}" test -d "$WORKSPACE_DIR" || \
+       ! "${CLEAN_RUN_PREFIX[@]}" test -r "$WORKSPACE_DIR" || \
+       ! "${CLEAN_RUN_PREFIX[@]}" test -x "$WORKSPACE_DIR"; then
+        echo "Error: workspace_dir '${WORKSPACE_DIR}' does not exist or is not accessible by UID=${PUID}, GID=${PGID}." >&2
+        echo "Use '${DEFAULT_WORKSPACE_DIR}' (default) or adjust workspace_dir / puid / pgid." >&2
+        exit 1
+    fi
+    if ! "${CLEAN_RUN_PREFIX[@]}" test -w "$WORKSPACE_DIR"; then
+        echo "Warning: workspace_dir '${WORKSPACE_DIR}' is not writable by UID=${PUID}, GID=${PGID}." >&2
+    fi
+fi
 
 cd "$WORKSPACE_DIR"
 echo "Workspace directory: $(pwd)"
 
-run_as_user() {
-    if [ "$PUID" -eq 0 ] && [ "$PGID" -eq 0 ]; then
-        "$@"
-    else
-        setpriv --reuid="$PUID" --regid="$PGID" --clear-groups -- "$@"
-    fi
-}
-
 TTYD_PID=""
 if [ "$ENABLE_WEB_TERMINAL" = "true" ]; then
     echo "Starting Ingress Web Terminal on port 8099..."
-    run_as_user ttyd -W -p 8099 /app/web-terminal.sh &
+    "${RUNTIME_PREFIX[@]}" /usr/local/bin/ttyd -W -p 8099 /app/web-terminal.sh &
     TTYD_PID=$!
 else
     echo "Ingress Web Terminal disabled (enable_web_terminal: false)."
@@ -188,9 +272,10 @@ fi
 
 cleanup() {
     echo "Stopping Antigravity Remote Control and Web Terminal..."
-    run_as_user agy remote-control stop >/dev/null 2>&1 || true
+    "${RUNTIME_PREFIX[@]}" /usr/local/bin/agy remote-control stop >/dev/null 2>&1 || true
     if [ -n "$TTYD_PID" ]; then
         kill "$TTYD_PID" >/dev/null 2>&1 || true
+        wait "$TTYD_PID" >/dev/null 2>&1 || true
     fi
     exit 0
 }
@@ -199,14 +284,14 @@ trap cleanup SIGTERM SIGINT
 # Start and monitor Remote Control without crash-looping if login is still pending
 NOTIFIED_LOGIN=0
 while true; do
-    STATUS_OUT=$(run_as_user agy remote-control status 2>&1 || true)
+    STATUS_OUT=$("${RUNTIME_PREFIX[@]}" /usr/local/bin/agy remote-control status 2>&1 || true)
     if grep -qiE "Daemon status:\s*(active|running)" <<< "$STATUS_OUT"; then
         NOTIFIED_LOGIN=0
         sleep 30 &
         wait $!
     else
         echo "Starting Antigravity Remote Control (instance: $INSTANCE_NAME)..."
-        if run_as_user agy remote-control start --name "$INSTANCE_NAME"; then
+        if "${RUNTIME_PREFIX[@]}" /usr/local/bin/agy remote-control start --name "$INSTANCE_NAME"; then
             echo "Antigravity Remote Control is running."
             NOTIFIED_LOGIN=0
             sleep 30 &
