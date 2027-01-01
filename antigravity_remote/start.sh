@@ -111,7 +111,6 @@ CLEAN_RUN_PREFIX=(
 
 RUNTIME_PREFIX=(
     env
-    "HOME=${HOME_DIR}"
     "USER=${RUN_USER}"
     "LOGNAME=${RUN_USER}"
     "PATH=/usr/local/bin:/usr/bin:/bin"
@@ -124,6 +123,8 @@ fi
 if [ "${#RUNTIME_ENV_ARGS[@]}" -gt 0 ]; then
     RUNTIME_PREFIX+=("${RUNTIME_ENV_ARGS[@]}")
 fi
+# Keep HOME pinned to HOME_DIR after env_vars so agy/ttyd always use the migrated credentials and MCP config
+RUNTIME_PREFIX+=("HOME=${HOME_DIR}")
 
 if [ "$PUID" -ne 0 ] || [ "$PGID" -ne 0 ]; then
     CLEAN_RUN_PREFIX=(setpriv --reuid="$PUID" --regid="$PGID" --clear-groups -- "${CLEAN_RUN_PREFIX[@]}")
@@ -219,7 +220,7 @@ CONFIGURED_SERVERS=$(jq -r '.mcpServers | keys | join(", ")' "$TMP_MCP")
     trap cleanup_tmp EXIT
     cat > "$tmp_file"
     chmod 600 "$tmp_file"
-    mv -f "$tmp_file" "$mcp_file"
+    mv -fT "$tmp_file" "$mcp_file"
     trap - EXIT
 ' _ "$PERSIST_DIR" "$CONFIG_DIR" "$CLI_DIR" "$MCP_CONFIG_FILE" < "$TMP_MCP"
 
@@ -230,10 +231,15 @@ echo "Configured MCP servers: ${CONFIGURED_SERVERS:-none}"
 echo "Runtime identity: ${RUN_USER} (UID=${PUID}, GID=${PGID}), HOME=${HOME_DIR}"
 
 # Only take ownership of the dedicated /data/workspace directory; never recursively chown arbitrary paths
-RESOLVED_WORKSPACE=$(realpath -m -- "$WORKSPACE_DIR")
-if [ "$RESOLVED_WORKSPACE" = "$DEFAULT_WORKSPACE_DIR" ] || [[ "$RESOLVED_WORKSPACE" == "${DEFAULT_WORKSPACE_DIR}/"* ]]; then
+LOGICAL_WORKSPACE=$(realpath -sm -- "$WORKSPACE_DIR")
+if [ "$LOGICAL_WORKSPACE" = "$DEFAULT_WORKSPACE_DIR" ] || [[ "$LOGICAL_WORKSPACE" == "${DEFAULT_WORKSPACE_DIR}/"* ]]; then
     if [ -L "$DEFAULT_WORKSPACE_DIR" ]; then
         echo "Error: ${DEFAULT_WORKSPACE_DIR} must not be a symlink." >&2
+        exit 1
+    fi
+    RESOLVED_WORKSPACE=$(realpath -m -- "$WORKSPACE_DIR")
+    if [ "$RESOLVED_WORKSPACE" != "$DEFAULT_WORKSPACE_DIR" ] && [[ "$RESOLVED_WORKSPACE" != "${DEFAULT_WORKSPACE_DIR}/"* ]]; then
+        echo "Error: workspace_dir '${WORKSPACE_DIR}' resolves outside '${DEFAULT_WORKSPACE_DIR}'." >&2
         exit 1
     fi
     mkdir -p "$DEFAULT_WORKSPACE_DIR"

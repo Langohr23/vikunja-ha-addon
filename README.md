@@ -158,7 +158,7 @@ Runs the Google Antigravity CLI (`agy`) with **Remote Control** enabled, allowin
 | `env_vars` | List of custom environment variables (`name` and `value`). | `[]` |
 
 > [!NOTE]
-> For least-privilege isolation, **Antigravity Remote** does not mount `/config` or request Supervisor/Home Assistant API access, and runs `agy` as unprivileged UID/GID `1000` by default. Interact with Home Assistant through an MCP server (such as `ha-mcp`).
+> For least-privilege isolation, **Antigravity Remote** does not mount `/config` or request Supervisor/Home Assistant API access, and runs `agy` as unprivileged UID/GID `1000` by default. Interact with Home Assistant through an MCP server (such as `ha-mcp`). If upgrading from an earlier version with a custom root-owned `workspace_dir` outside `/data/workspace`, move it under `/data/workspace`, grant the configured `puid`/`pgid` access, or set `puid: 0` and `pgid: 0`.
 
 ### Example `mcp_servers` Configuration
 ```yaml
